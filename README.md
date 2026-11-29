@@ -1,182 +1,154 @@
-# Association Doctor
+<div align="center">
 
-Native macOS app that diagnoses and repairs file-type / URL-scheme default
-app associations. See
-[Association_Doctor_TZ_and_AI_Agent_Prompt.md](Association_Doctor_TZ_and_AI_Agent_Prompt.md)
-for the full spec and roadmap.
+<h1>Association Doctor</h1>
 
-## Dependency decision
+<p><b>Find out which apps really open your files on macOS — and fix the wrong ones in one click.</b></p>
 
-`OpenWithCore` from [jmarette/openwith](https://github.com/jmarette/openwith)
-is consumed as a remote Swift Package (`.package(url: ..., from: "0.1.0")`,
-see `project.yml`), not vendored or forked:
+<p>A native macOS app that scans the default-app associations for file types and URL
+schemes, flags the broken and suspicious ones, recommends a better installed app, and
+can restore your preferred defaults after an update quietly changed them.</p>
 
-- Its `OpenWithCore` library product is public API only (`Engine`,
-  `LaunchServicesProvider`/`LaunchServicesProviding`, `Discovery`,
-  `Curated.targets`, `Target`, `ResolvedTarget`, `AppInfo`, read-back
-  `SetOutcome`) — everything Phase 0/1 (and the diagnostics/repair phases
-  after it) need is already exposed; no fork or patch required.
-- `Apps/` (the upstream GUI + PrefPane) is a separate Xcode project outside
-  SPM, so depending on the `OpenWithCore` product pulls in none of it.
-- Dual-licensed MIT / Apache-2.0 (permissive); no attribution beyond
-  keeping the upstream license files applies.
-- Pinned to the `v0.1.0` tag (current `master`), matching this project's
-  `swift-tools-version: 6.1` / macOS 15 baseline exactly.
+<p>
+<img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey" alt="Platform: macOS 15 or later">
+<img src="https://img.shields.io/badge/Swift-6.1-orange" alt="Swift 6.1">
+<img src="https://img.shields.io/badge/status-early%20preview-yellow" alt="Status: early preview">
+</p>
 
-**Gap found in Phase 4:** no public OpenWithCore API can tell "no default
-was ever set" apart from "the default was set, but that app is now
-uninstalled" (`broken`, §10.1) — `LaunchServicesProviding.defaultApp`
-always resolves the registered bundle ID to an installed `AppInfo` first,
-collapsing both cases to `nil`. Per §44 ("implement a local adapter before
-forking"), `Services/RawDefaultHandlerProviding.swift` calls the same
-public LaunchServices C API `LaunchServicesProvider` already uses
-internally (`LSCopyDefaultRoleHandlerForContentType` /
-`LSCopyDefaultHandlerForURLScheme`) to read the raw registration, behind
-its own small protocol so tests still never touch real LaunchServices.
+<p><a href="#build-and-run">Build from source</a> · <a href="#how-it-works">How it works</a> · <a href="docs/ARCHITECTURE.md">Architecture notes</a></p>
 
-**Gap found in Phase 5:** the "category matches" signal (§11.1, +30 —
-the heaviest weight in the scoring table) needs to know what *kinds* of
-files a candidate app generally handles, not just this one target.
-OpenWithCore's `Discovery` only exposes a directory-wide *merged* target
-list built for the curated table; it has no per-app query.
-`Services/AppDeclaredTypesReading.swift` reads one app's own
-`CFBundleDocumentTypes` (the same Info.plist keys `Discovery` reads
-internally, scoped to a single app) so `RecommendationEngine` can tally its
-declared UTIs/extensions into a dominant `FileCategory` — again a local
-adapter, not a fork, behind its own fake-able protocol.
+<img src="docs/screenshots/dashboard.png" alt="Association Doctor dashboard: an 89 percent health score for 1375 scanned file types, counts of healthy, suspicious, broken, changed and no-default associations, and a Fix 15 Issues button" width="860">
 
-## Project structure
+</div>
 
-Generated via [XcodeGen](https://github.com/yonaskolb/XcodeGen) from
-`project.yml` (same convention upstream uses for its own `Apps/`):
-`AssociationDoctor.xcodeproj` is committed so CI/other machines don't need
-xcodegen installed. Regenerate after editing `project.yml`:
+## Why
 
-```console
-xcodegen generate
+macOS decides which app opens a `.rar`, a `.psd` or an `https://` link, but it rarely
+tells you when that choice goes wrong:
+
+- `.rar` opens in VLC instead of your archiver.
+- `.psd` points at an app you uninstalled months ago, so double-click does nothing useful.
+- Installing or updating an app silently takes over `.html`, `.pdf` or `mailto:`.
+
+The Finder "Open With → Change All…" dialog fixes one type at a time and only if you
+already know something is wrong. Association Doctor checks everything at once and
+explains each problem before changing anything.
+
+## What it does
+
+| Screen | What you can do |
+| --- | --- |
+| **Dashboard** | See an overall health score and how many associations are suspicious, broken, changed or missing a default. Fix the fixable ones as a single reviewed batch. |
+| **Problems** | Go through each problem with its current app, the recommended app and why. **Fix**, **Choose Another** or **Ignore** — or **Fix All** after a review. |
+| **All Associations** | Search every scanned file type and URL scheme, grouped by category. Starts with the common, recognizable types; switch to **All** for the long tail. **Change…** any row. |
+| **Applications** | Pick an app and see everything it can open, then **Make Default** for the types it doesn't own yet. |
+| **Profiles** | **Save Current Defaults** as a baseline, **Compare** to see what drifted, **Restore** your choices, or **Update Baseline**. |
+| **Settings** | Scan on launch, include URL schemes or system app types, show advanced UTI identifiers, show low-confidence recommendations. |
+
+Every association gets one status:
+
+| Status | Meaning |
+| --- | --- |
+| Healthy | The current default looks right (or matches your baseline). |
+| Suspicious | A confidently better-matching installed app exists — for example an archive opening in a media player. This is a heuristic, not a fact. |
+| Broken | macOS still points at an app that is no longer installed. |
+| No default | No app is registered as the default. |
+| Changed | The default differs from the baseline you saved. |
+| Ignored | You dismissed it for this session. |
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/problems.png"><img src="docs/screenshots/problems.png" alt="Problems screen filtered to Changed: each card shows the file type, its current app, a Changed badge and Choose Another and Ignore buttons"></a><br><sub><b>Problems</b> — filter by status, then fix, reassign or ignore each finding</sub></td>
+    <td width="50%"><a href="docs/screenshots/repair-plan.png"><img src="docs/screenshots/repair-plan.png" alt="Review 14 Changes sheet listing each file type with its current app, an arrow and the app it will switch to, plus Cancel and Apply buttons"></a><br><sub><b>Fix All</b> — review every change, untick any, then apply</sub></td>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/all-associations.png"><img src="docs/screenshots/all-associations.png" alt="All Associations in Common scope, grouped into Archive and Audio: .rar opens in The Unarchiver, .zip in Archive Utility, each row with a status badge and a Change link"></a><br><sub><b>All Associations</b> — searchable, grouped by category</sub></td>
+    <td><a href="docs/screenshots/applications.png"><img src="docs/screenshots/applications.png" alt="VLC detail in the Applications screen: the 130 types it can open, each marked Default or offering a Make Default button"></a><br><sub><b>Applications</b> — everything one app can open</sub></td>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/profiles-compare.png"><img src="docs/screenshots/profiles-compare.png" alt="Changed Since Baseline sheet listing file types whose default moved away from the saved baseline, showing the old and new app"></a><br><sub><b>Profiles → Compare</b> — what moved since your saved baseline</sub></td>
+    <td><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Settings: Scanning, Recommendations, Advanced and Risky sections, with protected system associations locked by default"></a><br><sub><b>Settings</b> — scan scope and the opt-in for protected associations</sub></td>
+  </tr>
+</table>
+
+## Build and run
+
+There is no prebuilt download yet — build it from source.
+
+**Requirements:** macOS 15 Sequoia or later, Xcode 16.3 or later (Swift 6.1).
+
+```bash
+git clone https://github.com/Elguajo/OpenWith-plus.git
 ```
 
-```text
-AssociationDoctor/
-├── App/                 AssociationDoctorApp (@main) → RootView (sidebar +
-│                        detail); AppState (scan/diagnose pipeline, session
-│                        ignore list, navigation, settings)
-├── Domain/              ScannedAssociation → AssociationRecord (status +
-│                        recommendation); FileCategory, AssociationStatus,
-│                        Finding, Recommendation, Baseline, RepairPlan,
-│                        HealthScore (§12)
-├── Services/            AssociationScanner, FileCategoryClassifier,
-│                        DiagnosticEngine, RecommendationEngine,
-│                        RepairService (single-item apply + read-back),
-│                        AssociationProtection (what the app refuses to
-│                        rewrite — see "Protected associations" below),
-│                        RawDefaultHandlerProviding / AppDeclaredTypesReading
-│                        (the two local adapters below)
-├── Persistence/         SettingsStore (UserDefaults-backed §22 toggles);
-│                        BaselineStore (Phase 8 — JSON baseline in
-│                        Application Support, injectable directory for tests)
-└── Features/
-    ├── Dashboard/       Health score, status breakdown (§18)
-    ├── Problems/        Filterable list; Fix / Choose Another / Ignore (§19)
-    ├── Associations/    Searchable, category-grouped list (§20); defaults to
-    │                    Common (curated) scope, "All" reveals the long tail
-    ├── Applications/    Browse by program instead of by file type: pick an
-    │                    app, see everything it can open, "Make Default" for
-    │                    anything it isn't already (not in the original spec
-    │                    — added on request; the reverse of All Associations
-    │                    over the same scan data, no new scanning needed)
-    ├── Profiles/        Save/Compare/Restore/Update Baseline (§13/§14/§21,
-    │                    Phase 8) — single "My Mac" baseline (MVP scope);
-    │                    Restore reuses Shared/RepairPlanSheet, no second flow
-    ├── Settings/         (§22)
-    └── Shared/          AppIconView, StatusBadge, AppPickerSheet (shared by
-                         "Choose Another" / "Change..." / "Make Default"),
-                         RepairOutcomeMessage (shared §15/§16 result wording),
-                         ProtectedNotice / ProtectedBadge (why a control is
-                         unavailable), recommendation display text
-
-AssociationDoctorTests/
-├── FakeLaunchServicesProvider.swift          — read-only LaunchServicesProviding
-├── FakeWritableLaunchServicesProvider.swift  — same, but setDefault actually
-│                                               sticks (needed to test apply)
-├── FakeRawDefaultHandlerProvider.swift       — in-memory RawDefaultHandlerProviding
-├── FakeAppDeclaredTypesReader.swift          — in-memory AppDeclaredTypesReading
-├── AssociationScannerTests.swift             — dedup, categorization, no-default
-├── DiagnosticEngineTests.swift               — healthy/broken/noDefault/changed/
-│                                                suspicious, and baseline priority
-├── RecommendationEngineTests.swift           — each scoring signal + confidence
-├── RepairServiceTests.swift                  — applied/alreadySet/notConfirmed/failed
-├── HealthScoreTests.swift
-├── FileCategoryClassifierTests.swift
-└── BaselineStoreTests.swift                  — save/load round-trip against a temp
-                                                 directory; Baseline.capturing conversion
-
-All tests run against fakes; none touches real machine defaults.
+```bash
+cd OpenWith-plus && open AssociationDoctor.xcodeproj
 ```
 
-**Phase 6 scope decision — single-item repair, not the batch Repair Plan.**
-Problems' Fix/Choose Another call `RepairService.apply` directly
-(`Engine.setDefault` + read-back, exactly §15/§16's per-change contract).
-The `RepairPlan`/`RepairAction` batch types (Phase 7: Dashboard's "Fix N
-Issues", Profile Restore, with a progress/confirmation queue) stay unused
-for now — a single click on one card never needed that machinery.
+In Xcode, select the **AssociationDoctor** scheme and press **Run** (⌘R). The first build
+downloads the [OpenWithCore](https://github.com/jmarette/openwith) Swift package.
 
-**Protected associations.** Everything macOS itself depends on —
-applications and executables, installers and disk images, OS components
-(preference panes, Quick Look generators, aliases, smart folders), and
-Apple's internal URL schemes (`x-apple-*`, `prefs:`, `help:`, App Store and
-Books links) — is read-only in the UI and excluded from every Repair Plan.
-`Settings → Risky → Allow changing protected system associations` (off by
-default) unlocks them. The line is deliberately *not* "the current handler
-is an Apple app": moving .png away from Preview or .html away from Safari is
-the point of the app, and `http`/`https`/`mailto`/`ftp`/`tel`/`ssh` stay
-freely reassignable. `AssociationProtection` holds the rules; `AppState`
-owns the override and re-checks it at the one call that actually writes, so
-a plan built before the setting changed can't slip through.
+Prefer the command line:
 
-**Ignore (§23) is session-only.** `AppState` keeps an in-memory
-`[record.id: bundleID-at-ignore-time]` map and auto-invalidates an entry
-once the current app no longer matches it — matching §23's staleness rule
-— but nothing is persisted to disk yet. Persisting `IgnoredFinding` can
-follow `BaselineStore`'s pattern (below) if that becomes worth doing.
-
-**Phase 8 — Baseline is wired end to end.** `BaselineStore` persists the
-single "My Mac" baseline (§14 MVP scope — multiple named profiles is V2)
-as JSON in Application Support, with an injectable directory so tests never
-touch the real one. `AppState` loads it once at launch and threads it
-through every `scan()` call, so `DiagnosticEngine`'s `.changed` status and
-`RecommendationEngine`'s `matchesBaseline` scoring — both implemented and
-tested since Phase 2/5 — are live for the first time. Profiles' Compare
-reads the resulting `.changed` records directly rather than inventing a
-second diff model; Restore builds a `RepairPlan` from them (baseline's
-bundle ID as `desiredApp`, skipping any baseline app no longer installed)
-and hands it to the same `RepairPlanSheet` Phase 7 built — no second
-review/apply/result flow. Export (§21's wireframe) is V1.1 per the spec's
-own roadmap (§32) and was left out.
-
-**Common vs. All in All Associations.** A real scan turns up 1000+ types —
-most of them obscure things some installed app happens to declare, not
-anything a person is looking for. `AssociationRecord.isCurated` (true for
-OpenWithCore's hand-picked `Curated.targets` — .rar/.zip/.mp4/.mp3 and the
-rest) lets the screen default to that short, recognizable list instead of
-burying it; "All" reveals the long tail on request. Every row — not just
-Problems — can reassign its default via the same `AppPickerSheet` +
-`RepairService` path, since fixing a *problem* isn't the only reason
-someone wants to pick a different app.
-
-**Applications screen (user-requested, not in the original spec).** Every
-other screen answers "what opens this file type"; this one answers "what
-can this program open, and can I just make it the default for that" —
-picked an app first, not a type first. It needed zero new scanning:
-`AssociationRecord.availableApps` (NSWorkspace's own, real handler list for
-a type — already computed by `AssociationScanner`) is exactly "which apps
-can open this," so `AppState.installedApps` / `records(for:)` just
-re-slices the existing scan by app instead of by type. "Make Default"
-reuses the same `RepairService` path as Problems/All Associations.
-
-## Build & test
-
-```console
+```bash
 xcodebuild -project AssociationDoctor.xcodeproj -scheme AssociationDoctor -destination 'platform=macOS' build
+```
+
+## First run
+
+1. Launch the app and click **Scan My Mac** on the Dashboard (with **Scan on launch**
+   enabled, the scan starts by itself). The scan only reads what your apps declare;
+   nothing is changed.
+2. Open **Problems** and pick a row. Check the recommended app and the reasons behind it.
+3. Click **Fix** to apply the recommendation, or **Choose Another** to pick an app
+   yourself. The app reads the default back from macOS and tells you whether the change
+   actually stuck.
+4. Happy with your setup? Go to **Profiles → Save Current Defaults**. After the next macOS
+   or app update, **Compare** shows what moved and **Restore** puts it back.
+
+## How it works
+
+- **Reads before it writes.** A scan reads the types and URL schemes your installed
+  apps declare and the current default for each, through LaunchServices. Nothing changes
+  until you click Fix, Make Default, Fix All or Restore.
+- **Confirms every change.** After setting a default, the app reads it back from macOS
+  and reports whether the change was applied, already set, not confirmed or failed.
+- **Explains recommendations.** Candidates are scored by signals such as whether the app
+  mainly handles this category of file and whether it matches your saved baseline. Low
+  confidence recommendations are hidden unless you turn them on in Settings.
+- **Protects what macOS depends on.** Associations for apps and executables, installers
+  and disk images, OS components and Apple's internal URL schemes are read-only and never
+  included in a batch. Advanced users can unlock them in
+  **Settings → Risky → Allow changing protected system associations** (off by default).
+  Everyday types stay changeable — moving `.png` away from Preview, or `http`, `https`
+  and `mailto` away from Safari and Mail, is what the app is for.
+
+## Current limitations
+
+- Early preview (version 0.1.0); no signed release has been published.
+- **Ignore** lasts only for the current session; ignored items come back after relaunch.
+- One baseline ("My Mac"); multiple named profiles and export are not implemented yet.
+
+## For developers
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — project structure, the OpenWithCore
+  dependency and its two local adapters, and the main design decisions.
+- [Association_Doctor_TZ_and_AI_Agent_Prompt.md](Association_Doctor_TZ_and_AI_Agent_Prompt.md)
+  — the full product spec and roadmap (in Russian).
+
+The Xcode project is generated with [XcodeGen](https://github.com/yonaskolb/XcodeGen) from
+[`project.yml`](project.yml) and committed, so you only need XcodeGen if you change
+`project.yml` (`xcodegen generate`). Run the tests with:
+
+```bash
 xcodebuild -project AssociationDoctor.xcodeproj -scheme AssociationDoctor -destination 'platform=macOS' test
 ```
+
+All unit tests run against fake LaunchServices providers and never touch your Mac's real
+defaults.
+
+## Acknowledgements
+
+Built on `OpenWithCore` from [jmarette/openwith](https://github.com/jmarette/openwith)
+(MIT / Apache-2.0), used as a Swift Package dependency without modification.
